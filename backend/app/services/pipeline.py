@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services import transfer_rules as rules
 from app.store import store
 
 
@@ -44,7 +45,21 @@ def voyage_full_track(voyage_id: int) -> dict[str, Any]:
     vessel = _find_one("vessel", vessel_id) if vessel_id else None
     route = _find_one("route", route_id) if route_id else None
     lock_bookings = _rows_by_field("lock_booking", "voyage_id", voyage_id)
-    manifests = _rows_by_field("cargo_manifest", "voyage_id", voyage_id)
+    manifests = [
+        row for row in store.rows("cargo_manifest")
+        if rules.manifest_carrier_id(rules.ensure_manifest_state(row)) == voyage_id
+    ]
+    loaded_manifests = [
+        row for row in store.rows("cargo_manifest")
+        if rules.as_id(rules.ensure_manifest_state(row).get("装船航次_id")) == voyage_id
+    ]
+    transfers = [
+        row for row in store.rows(rules.TRANSFER_MODULE)
+        if voyage_id in (
+            rules.as_id(row.get("original_voyage_id")),
+            rules.as_id(row.get("replacement_voyage_id")),
+        )
+    ]
     load_plans = _rows_by_field("load_plan", "voyage_id", voyage_id)
     fuel_supplies = _rows_by_field("fuel_supply", "voyage_id", voyage_id)
     port_berths = _rows_by_field("port_berth", "voyage_id", voyage_id)
@@ -74,6 +89,11 @@ def voyage_full_track(voyage_id: int) -> dict[str, Any]:
         chain.append({"step": "过闸排班", "module": "lock_booking", "data": item})
     for item in manifests:
         chain.append({"step": "货物运单", "module": "cargo_manifest", "data": item})
+    for item in loaded_manifests:
+        if item not in manifests:
+            chain.append({"step": "原船装船回执", "module": "cargo_manifest", "data": item})
+    for item in transfers:
+        chain.append({"step": "承运接转交割", "module": "cargo_transfer", "data": item})
     for item in load_plans:
         chain.append({"step": "配载方案", "module": "load_plan", "data": item})
     for item in fuel_supplies:
@@ -108,6 +128,9 @@ def voyage_full_track(voyage_id: int) -> dict[str, Any]:
             "route_to": route.get("终点港", "—") if route else "—",
             "voyage_no": voyage.get("航次编号", "—"),
             "step_count": len(chain),
+            "manifest_count": len(manifests),
+            "loaded_manifest_count": len(loaded_manifests),
+            "transfer_count": len(transfers),
         },
         "chain": chain,
     }
@@ -232,4 +255,93 @@ def manifest_delivery_check(manifest_id: int) -> dict[str, Any]:
         "voyage": {"id": voyage.get("id"), "no": voyage.get("航次编号")} if voyage else None,
         "load_plans": load_plans,
         "discharges": discharges,
+    }
+
+# ── 承运接转交割 ─────────────────────────────────────────────────────
+
+def transfer_full_track(transfer_id: int) -> dict[str, Any]:
+    """接转交割全程视图：逐票给出装船进度、接转范围和两条船各自可签收的票。"""
+    from app.services import service_for
+
+    service = service_for(rules.TRANSFER_MODULE)
+    if service is None:
+        return {"found": False, "transfer_id": transfer_id}
+    progress = service.progress(transfer_id)
+    if not progress.get("found"):
+        return {"found": False, "transfer_id": transfer_id}
+
+    items = progress["items"]
+    return {
+        "found": True,
+        "transfer_id": transfer_id,
+        "status": progress["status"],
+        "original_voyage": progress["original_voyage"],
+        "original_voyage_id": progress["original_voyage_id"],
+        "original_vessel": progress["original_vessel"],
+        "replacement_voyage": progress["replacement_voyage"],
+        "replacement_voyage_id": progress["replacement_voyage_id"],
+        "replacement_vessel": progress["replacement_vessel"],
+        "scope": progress["scope"],
+        "items": items,
+        "signable": {
+            "original_voyage": progress["original_signable"],
+            "replacement_voyage": progress["replacement_signable"],
+        },
+        "conflicts": progress["conflicts"],
+        "signed": progress["signed"],
+        "withdrawn": progress["withdrawn"],
+        "chain": [
+            {"step": "货物运单", "module": "cargo_manifest", "data": item}
+            for item in items
+        ],
+    }
+
+
+def manifest_transfer_view(manifest_id: int) -> dict[str, Any]:
+    """单票视图：装船进度、当前承运航次、接转范围与可签收方。"""
+    from app.services import service_for
+
+    service = service_for(rules.MANIFEST_MODULE)
+    if service is None:
+        return {"found": False, "manifest_id": manifest_id}
+    summary = service.transfer_summary(manifest_id)
+    if not summary.get("found"):
+        return summary
+    summary["chain"] = [
+        {"step": "货物运单", "module": "cargo_manifest",
+         "data": service.get_entry(manifest_id)},
+        *[
+            {"step": "承运接转交割", "module": rules.TRANSFER_MODULE, "data": transfer}
+            for transfer in service.get_transfers(manifest_id)
+        ],
+    ]
+    return summary
+
+
+def voyage_transfer_scope(voyage_id: int) -> dict[str, Any]:
+    """按航次汇总接转范围：原船待接出、接替船待接入、各自仍可签收的票。"""
+    scope = rules.transfer_scope_for_voyage(voyage_id)
+    manifests = []
+    for row in store.rows(rules.MANIFEST_MODULE):
+        rules.ensure_manifest_state(row)
+        if rules.manifest_carrier_id(row) == voyage_id:
+            manifests.append(rules.manifest_transfer_summary(row))
+    loaded = [
+        rules.manifest_transfer_summary(row)
+        for row in store.rows(rules.MANIFEST_MODULE)
+        if rules.as_id(rules.ensure_manifest_state(row).get("装船航次_id")) == voyage_id
+    ]
+    return {
+        "found": store.find("voyage", voyage_id) is not None,
+        "voyage_id": voyage_id,
+        "outbound": scope["outbound"],
+        "inbound": scope["inbound"],
+        "carried_manifests": manifests,
+        "loaded_manifests": loaded,
+        "signable_original": [
+            item["manifest_id"] for item in manifests if item["can_sign_by_original"]
+        ],
+        "signable_replacement": [
+            item["manifest_id"] for item in manifests if item["can_sign_by_replacement"]
+        ],
     }

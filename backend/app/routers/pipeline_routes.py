@@ -36,3 +36,26 @@ def route_safety(route_id: int):
 def manifest_delivery_check(manifest_id: int):
     """运单装卸核验：运单→航次→卸货交接。"""
     return pipeline.manifest_delivery_check(manifest_id)
+
+@router.get("/transfer/{transfer_id}/full-track")
+def transfer_full_track(transfer_id: int):
+    """承运接转交割全程视图：逐票装船进度、接转范围与两条船各自可签收的票。"""
+    from app.services import pipeline
+
+    return pipeline.transfer_full_track(transfer_id)
+
+
+@router.get("/manifest/{manifest_id}/transfer")
+def manifest_transfer_view(manifest_id: int):
+    """单票接转视图：装船进度、当前承运航次、接转范围与可签收方。"""
+    from app.services import pipeline
+
+    return pipeline.manifest_transfer_view(manifest_id)
+
+
+@router.get("/voyage/{voyage_id}/transfer-scope")
+def voyage_transfer_scope(voyage_id: int):
+    """航次接转范围：原船待接出、接替船待接入，以及各自仍可签收的运单。"""
+    from app.services import pipeline
+
+    return pipeline.voyage_transfer_scope(voyage_id)

@@ -55,7 +55,8 @@ npm run dev
 | 航线编排 | `route` | 航线 | 起点港、终点港、航程公里 |
 | 航次计划 | `voyage` | 航次 | 航次编号、计划开航、预计到达 |
 | 过闸排班 | `lock_booking` | 过闸申请 | 船闸名称、申请通过时间、排队序号 |
-| 货物运单 | `cargo_manifest` | 运单 | 货物品名、托运重量、装货港 |
+| 货物运单 | `cargo_manifest` | 运单 | 货物品名、托运重量、装货港；装船回执、签收状态、接转状态 |
+| 承运接转交割 | `cargo_transfer` | 承运接转交割单 | 原承运航次、接替航次、接转范围、装船进度、接替签收进度 |
 | 配载方案 | `load_plan` | 配载计划 | 装载顺序、舱位分配、稳性校验 |
 | 燃油补给 | `fuel_supply` | 加油记录 | 油品标号、加油数量、补给港口 |
 | 港口泊位 | `port_berth` | 泊位 | 泊位编号、靠泊能力、当前占用 |
@@ -76,4 +77,32 @@ npm run dev
   `frontend/src/domain/<模块>.ts`，负责各模块的业务逻辑。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 承运接转交割
+
+原船停航后，由调度员登记「承运接转交割单」，把原船上的货物运单交给接替船。
+装船回执与接转交割分开记账：
+
+- 一张运单同一时刻只有一个当前承运航次（`承运航次_id`）；原承运航次保留在
+  `原承运航次_id` 和 `承运变更记录` 里。
+- 提交接转时若原船已经有装船回执（装船中/已装船），该票判为「冲突保留原船」，
+  不进入接替船签收范围，避免一票被两艘船同时履行。
+- 接替船签收之前，运单仍由原航次承运；签收后才把承运航次切换给接替航次。
+- 撤回接转只释放待接转明细，不删除原承运航次、装船回执和已签收结果；
+  撤回后原船仍可继续给待运货装船、签收。
+
+相关接口：
+
+```text
+POST /api/cargo_manifest/{id}/actions   {"action":"确认装船","values":{"已装重量":300,"装船状态":"装船中"}}
+POST /api/cargo_manifest/{id}/actions   {"action":"原船签收"}
+POST /api/cargo_manifest/{id}/actions   {"action":"申请接转","values":{"接替航次":4}}
+POST /api/cargo_transfer/{id}/actions   {"action":"提交接转"}
+POST /api/cargo_transfer/{id}/actions   {"action":"接替船签收","values":{"manifest_id":5}}
+POST /api/cargo_transfer/{id}/actions   {"action":"撤回接转"}
+
+GET  /api/pipeline/transfer/{id}/full-track      逐票装船进度、接转范围、两条船各自可签收的票
+GET  /api/pipeline/manifest/{id}/transfer        单票接转视图
+GET  /api/pipeline/voyage/{id}/transfer-scope    航次接转范围
+```
 

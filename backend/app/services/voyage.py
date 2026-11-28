@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services import transfer_rules as rules
 from app.services.base import BaseModuleService
 from app.store import store
 
@@ -24,8 +25,37 @@ class VoyageService(BaseModuleService):
         return [r for r in store.rows("lock_booking") if r.get("voyage_id") == voyage_id]
 
     def get_cargo_manifests(self, voyage_id: int) -> list[dict[str, Any]]:
-        """获取该航次的货物运单。"""
-        return [r for r in store.rows("cargo_manifest") if r.get("voyage_id") == voyage_id]
+        """获取该航次当前承运的货物运单（接替船签收后才切换过来）。"""
+        rows = []
+        for row in store.rows("cargo_manifest"):
+            rules.ensure_manifest_state(row)
+            if rules.manifest_carrier_id(row) == voyage_id:
+                rows.append(row)
+        return rows
+
+    def get_loaded_manifests(self, voyage_id: int) -> list[dict[str, Any]]:
+        """获取在该航次上实际登记过装船回执的运单。"""
+        rows = []
+        for row in store.rows("cargo_manifest"):
+            rules.ensure_manifest_state(row)
+            if rules.as_id(row.get("装船航次_id")) == voyage_id:
+                rows.append(row)
+        return rows
+
+    def get_transfer_scope(self, voyage_id: int) -> dict[str, Any]:
+        """该航次的接转范围：待接出的票与待接进的票。"""
+        return rules.transfer_scope_for_voyage(voyage_id)
+
+    def get_transfers(self, voyage_id: int) -> list[dict[str, Any]]:
+        """获取原承运航次或接替航次为本航次的接转交割单。"""
+        result = []
+        for transfer in store.rows(rules.TRANSFER_MODULE):
+            if voyage_id in (
+                rules.as_id(transfer.get("original_voyage_id")),
+                rules.as_id(transfer.get("replacement_voyage_id")),
+            ):
+                result.append(transfer)
+        return result
 
     def get_load_plans(self, voyage_id: int) -> list[dict[str, Any]]:
         """获取该航次的配载方案。"""

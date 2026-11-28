@@ -8,6 +8,7 @@ from app.services.route import RouteService
 from app.services.voyage import VoyageService
 from app.services.lock_booking import LockBookingService
 from app.services.cargo_manifest import CargoManifestService
+from app.services.cargo_transfer import CargoTransferService
 from app.services.load_plan import LoadPlanService
 from app.services.fuel_supply import FuelSupplyService
 from app.services.port_berth import PortBerthService
@@ -28,6 +29,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "voyage": VoyageService(),
     "lock_booking": LockBookingService(),
     "cargo_manifest": CargoManifestService(),
+    "cargo_transfer": CargoTransferService(),
     "load_plan": LoadPlanService(),
     "fuel_supply": FuelSupplyService(),
     "port_berth": PortBerthService(),

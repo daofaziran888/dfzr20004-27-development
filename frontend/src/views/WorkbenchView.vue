@@ -51,6 +51,15 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
+              v-if="pipelineLabels[meta.key]"
+              class="link"
+              type="button"
+              :data-testid="`progress-${row.id}`"
+              @click="loadPipeline(row)"
+            >
+              {{ pipelineLabels[meta.key].label }}
+            </button>
+            <button
               v-for="action in meta.actions"
               :key="action"
               class="link"
@@ -69,6 +78,37 @@
         </tr>
       </tbody>
     </table>
+
+    <section v-if="showPipeline && pipelineData" class="pipeline-panel" data-testid="pipeline-panel">
+      <header class="page-actions">
+        <strong>{{ pipelineLabels[meta.key]?.label }}</strong>
+        <button class="btn ghost" type="button" data-testid="pipeline-close" @click="closePipeline">
+          收起
+        </button>
+      </header>
+      <pre class="pipeline-body">{{ JSON.stringify(pipelineData, null, 2) }}</pre>
+    </section>
+
+    <div v-if="actionPrompt" class="modal-backdrop" data-testid="action-modal">
+      <form class="modal" @submit.prevent="submitActionPrompt">
+        <h3>{{ actionPrompt.action }} · {{ actionPrompt.row.id }}</h3>
+        <label v-for="field in actionParamFields[meta.key] ?? []" :key="field" class="create-field">
+          <span>{{ field }}</span>
+          <input
+            v-model="actionValues[field]"
+            :data-testid="`action-param-${field}`"
+            :placeholder="field === 'manifest_id' ? '留空表示签收全部待接转运单' : `填写${field}`"
+          />
+        </label>
+        <p class="page-desc">
+          装船重量留空按托运重量整票装船；“装船状态”可填装船中或已装船。
+        </p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="closeActionPrompt">取消</button>
+          <button class="btn primary" data-testid="submit-action" type="submit">确认</button>
+        </div>
+      </form>
+    </div>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -130,6 +170,7 @@ const refFieldMap: Record<string, string[]> = {
   voyage: ['vessel_id', 'route_id'],
   lock_booking: ['voyage_id'],
   cargo_manifest: ['voyage_id'],
+  cargo_transfer: ['original_voyage_id', 'replacement_voyage_id', '接转运单'],
   load_plan: ['voyage_id', 'cargo_manifest_id'],
   fuel_supply: ['vessel_id', 'voyage_id'],
   port_berth: ['vessel_id', 'voyage_id'],
@@ -146,23 +187,33 @@ const refFieldMap: Record<string, string[]> = {
 const refFields = computed(() => refFieldMap[meta.key] ?? [])
 
 // Pipeline 面板
-const pipelineLabels: Record<string, { label: string; path: string }> = {
-  voyage: { label: '航次全程跟踪', path: '/api/pipeline/voyage/' },
-  vessel: { label: '船舶运营全景', path: '/api/pipeline/vessel/' },
-  cargo_damage: { label: '货损追溯链', path: '/api/pipeline/damage/' },
-  route: { label: '航线安全状态', path: '/api/pipeline/route/' },
-  cargo_manifest: { label: '运单装卸核验', path: '/api/pipeline/manifest/' },
+const pipelineLabels: Record<string, { label: string; path: string; suffix: string }> = {
+  voyage: { label: '航次全程跟踪', path: '/api/pipeline/voyage/', suffix: '/full-track' },
+  vessel: { label: '船舶运营全景', path: '/api/pipeline/vessel/', suffix: '/panorama' },
+  cargo_damage: { label: '货损追溯链', path: '/api/pipeline/damage/', suffix: '/trace' },
+  route: { label: '航线安全状态', path: '/api/pipeline/route/', suffix: '/safety' },
+  cargo_manifest: { label: '运单接转视图', path: '/api/pipeline/manifest/', suffix: '/transfer' },
+  cargo_transfer: { label: '接转交割全程', path: '/api/pipeline/transfer/', suffix: '/full-track' },
 }
+const pipelineData = ref<Record<string, unknown> | null>(null)
+const showPipeline = ref(false)
 
 async function loadPipeline(row: EntryRow) {
   const info = pipelineLabels[meta.key]
   if (!info) return
   try {
-    pipelineData.value = await fetchJson(`${info.path}${row.id}/full-track`)
+    pipelineData.value = await fetchJson<Record<string, unknown>>(
+      `${info.path}${row.id}${info.suffix}`,
+    )
     showPipeline.value = true
   } catch {
     pipelineData.value = null
   }
+}
+
+function closePipeline() {
+  showPipeline.value = false
+  pipelineData.value = null
 }
 
 function openCreate() {
@@ -171,12 +222,74 @@ function openCreate() {
   showCreate.value = true
 }
 
-// 覆盖原 runAction 以显示 pipeline 提示
-async function runAction(action: string, row: EntryRow) {
+// 部分动作需要补充参数：装船重量、接替航次、签收哪一票。
+const actionParamFields: Record<string, string[]> = {
+  cargo_manifest: ['已装重量', '装船状态', '接替航次'],
+  cargo_transfer: ['manifest_id'],
+}
+const actionPrompt = ref<{ action: string; row: EntryRow } | null>(null)
+const actionValues = ref<Record<string, string>>({})
+
+function needsParams(action: string): boolean {
+  if (meta.key === 'cargo_manifest') {
+    return action === '确认装船' || action === '申请接转'
+  }
+  if (meta.key === 'cargo_transfer') {
+    return action === '接替船签收'
+  }
+  return false
+}
+
+function openActionPrompt(action: string, row: EntryRow) {
+  if (!needsParams(action)) {
+    void executeAction(action, row, {})
+    return
+  }
+  actionValues.value = Object.fromEntries(
+    (actionParamFields[meta.key] ?? []).map((field) => [field, '']),
+  )
+  if (meta.key === 'cargo_manifest' && action === '确认装船') {
+    actionValues.value['装船状态'] = '已装船'
+  }
+  if (meta.key === 'cargo_transfer') {
+    const items = Array.isArray(row.items) ? (row.items as Record<string, unknown>[]) : []
+    const signable = items
+      .filter((item) => item.status === '待接转')
+      .map((item) => String(item.manifest_id))
+    if (signable.length) actionValues.value['manifest_id'] = signable.join(',')
+  }
+  errorMessage.value = ''
+  actionPrompt.value = { action, row }
+}
+
+function closeActionPrompt() {
+  actionPrompt.value = null
+  actionValues.value = {}
+}
+
+async function submitActionPrompt() {
+  if (!actionPrompt.value) return
+  const { action, row } = actionPrompt.value
+  const values = Object.fromEntries(
+    Object.entries(actionValues.value).filter(([, value]) => String(value).trim() !== ''),
+  )
+  const remark = values['manifest_id']
+  const payload = { ...values }
+  delete payload['manifest_id']
+  await executeAction(action, row, payload, remark)
+}
+
+async function executeAction(
+  action: string,
+  row: EntryRow,
+  values: Record<string, string>,
+  remark?: string,
+) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = await applyAction(meta.key, Number(row.id), action, values, remark)
     if (!result.ok) throw new Error(result.message)
+    closeActionPrompt()
     // 执行成功后尝试刷新 pipeline 数据
     if (pipelineLabels[meta.key]) {
       await loadPipeline(row)
@@ -185,6 +298,11 @@ async function runAction(action: string, row: EntryRow) {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
+}
+
+// 覆盖原 runAction 以显示 pipeline 提示
+async function runAction(action: string, row: EntryRow) {
+  openActionPrompt(action, row)
 }
 
 const stats = computed(() => [
